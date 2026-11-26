@@ -176,9 +176,12 @@ class SACAgent:
             "actor_optimizer": self.actor_optimizer.state_dict(),
             "critic_optimizer": self.critic_optimizer.state_dict(),
             "log_alpha": self.log_alpha.detach().cpu(),
+            "alpha_optimizer": self.alpha_optimizer.state_dict() if self.alpha_optimizer else None,
         }
 
     def load_state_dict(self, state: dict) -> None:
+        if self.alpha_optimizer and state.get("alpha_optimizer"):
+            self.alpha_optimizer.load_state_dict(state["alpha_optimizer"])
         self.network.load_state_dict(state["network"])
         self.target.load_state_dict(state.get("target", state["network"]))
         if "actor_optimizer" in state:

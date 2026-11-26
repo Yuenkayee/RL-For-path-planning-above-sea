@@ -14,6 +14,7 @@ class Transition:
     reward: float
     next_observation: dict[str, Any]
     done: bool
+    horizon: int = 1
 
 
 class ReplayBuffer:

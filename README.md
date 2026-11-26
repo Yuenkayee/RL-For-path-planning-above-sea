@@ -46,15 +46,23 @@ python3 src/test/weatherDemo.py
 
 ```bash
 uv run python scripts/train_ppo.py --episodes 5000 --max-steps 1200
-uv run python scripts/train_dqn.py --episodes 10 --max-steps 1200
-uv run python scripts/train_sac.py --episodes 10 --max-steps 1200
+uv run python scripts/train_dqn.py --phase pretrain
+uv run python scripts/train_dqn.py --phase train
+uv run python scripts/train_sac.py --phase pretrain
+uv run python scripts/train_sac.py --phase train
 
 uv run python scripts/evaluate.py ppo --checkpoint build/checkpoints/ppo_residual.pt
 uv run python scripts/evaluate.py sipp --max-steps 1200
 uv run python scripts/evaluate.py astar --max-steps 1200
 ```
 
-查看训练曲线：
+DQN/SAC 的 Ubuntu 环境准备：在仓库根目录用 Python 3.11–3.13 的独立环境运行 `bash shell/check_training_server.sh --python /path/to/venv/bin/python --require-cuda`，仅验证时追加 `--check-only`。随后用同一解释器执行上列训练命令。CPU 训练去掉依赖检查的 `--require-cuda`，并在两个阶段都指定 `--device cpu`。
+
+`config/ppoReference.csv` 按回合编号保存参考 PPO 日志 `training-20260921-164210.log` 中的实际种子与交互步数（包括当时实际抽中的困难种子）。每个场景槽使用同一课程阶段、冲突要求和步数配额；提前结束则在该场景重置补足配额，到配额时截段而不伪造任务终止。因此相同的是场景及其交互步数权重，不是不同策略的轨迹或自然结束回合数。前 750 个槽是预训练（283,352 步），其余 4,250 个是正式训练（1,708,455 步）。每 250 个槽按 PPO 规则验证一次；验证不计入预算。`config/ppoValidation.json` 是原验证场景清单，不能用于最终测试。
+
+两阶段在同一 `--run-dir` 下运行（默认 `build/matched/dqn` 或 `build/matched/sac`）。`pretrain.resume.pt` 仅用于从自己的可信预训练产物续训，包含回放池、优化器和随机数状态；保留整个目录，包括预训练阶段选出的最佳模型。`pretrain.jsonl`、`train.jsonl` 与终端同步记录进度、损失、场景与验证结果。同一阶段拒绝覆盖已有日志；新实验使用新目录。跨阶段最佳权重为 `dqn.best.pt` 或 `sac.best.pt`。例如：`python scripts/evaluate.py dqn --checkpoint build/matched/dqn/dqn.best.pt --max-steps 1200`。
+
+查看 PPO 训练曲线：
 
 ```bash
 tensorboard --logdir build/logs --port 6006

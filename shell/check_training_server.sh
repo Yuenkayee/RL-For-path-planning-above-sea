@@ -93,8 +93,8 @@ fi
 # shellcheck disable=SC1091
 source /etc/os-release
 [[ "${ID:-}" == "ubuntu" ]] || die "This script supports Ubuntu only; detected ${ID:-unknown}."
-[[ "${VERSION_ID:-}" == "22.04" ]] || die \
-    "Ubuntu 22.04 is required; detected ${VERSION_ID:-unknown}."
+[[ "${VERSION_ID:-}" == "22.04" ]] || warn \
+    "Original training platform was Ubuntu 22.04; validating this Ubuntu release with the same checks."
 log "Operating system: ${PRETTY_NAME:-Ubuntu 22.04}"
 
 case "$(uname -m)" in
@@ -263,5 +263,6 @@ if ((RUN_TESTS)); then
 fi
 
 log "Training server is ready. No virtual environment was created."
+printf 'Matched DQN/SAC: %q scripts/train_dqn.py --phase pretrain (or scripts/train_sac.py)\n' "${PYTHON_BIN}"
 printf '\nUse this interpreter for training:\n  %q scripts/train_ppo.py --episodes 100 --max-steps 1200 --device auto\n' \
     "${PYTHON_BIN}"

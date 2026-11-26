@@ -89,6 +89,7 @@ class DQNAgent:
                 reward,
                 final.next_observation,
                 final.done,
+                index + 1,
             )
         )
         self._n_step_queue.popleft()
@@ -105,8 +106,11 @@ class DQNAgent:
         if len(self._n_step_queue) >= self.n_step:
             self._emit_n_step()
         if transition.done:
-            while self._n_step_queue:
-                self._emit_n_step()
+            self.end_segment()
+
+    def end_segment(self) -> None:
+        while self._n_step_queue:
+            self._emit_n_step()
 
     def update(self) -> dict[str, float]:
         if len(self.replay) < self.batch_size:
@@ -141,7 +145,8 @@ class DQNAgent:
             target_next = (
                 self.target(next_observations).gather(1, next_actions.unsqueeze(1)).squeeze(1)
             )
-            targets = rewards + (1.0 - dones) * self.discount_factor**self.n_step * target_next
+            discounts = rewards.new_tensor([self.discount_factor**item.horizon for item in transitions])
+            targets = rewards + (1.0 - dones) * discounts * target_next
         td_errors = targets - predictions
         loss = F.smooth_l1_loss(predictions, targets)
         self.optimizer.zero_grad()
@@ -162,13 +167,14 @@ class DQNAgent:
         return {
             "algorithm": "dqn",
             "network": self.online.state_dict(),
+            "target": self.target.state_dict(),
             "optimizer": self.optimizer.state_dict(),
             "update_count": self.update_count,
         }
 
     def load_state_dict(self, state: dict) -> None:
         self.online.load_state_dict(state["network"])
-        self.target.load_state_dict(self.online.state_dict())
+        self.target.load_state_dict(state.get("target", state["network"]))
         if "optimizer" in state:
             self.optimizer.load_state_dict(state["optimizer"])
         self.update_count = int(state.get("update_count", 0))

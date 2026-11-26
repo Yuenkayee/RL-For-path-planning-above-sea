@@ -1,0 +1,122 @@
+[
+  {
+    "seed": 10001,
+    "frigate_heading_deg": 45.0,
+    "frigate_initial_nm": [
+      50.322663142503885,
+      24.905821487480143
+    ],
+    "storm_area_scale": 1.0312802114514992,
+    "route_conflict_regions": 2,
+    "route_conflict_fraction": 0.11904761904761904,
+    "required_route_conflicts": 2
+  },
+  {
+    "seed": 10002,
+    "frigate_heading_deg": 90.0,
+    "frigate_initial_nm": [
+      29.61183239273987,
+      55.78066140690537
+    ],
+    "storm_area_scale": 1.1135323945691868,
+    "route_conflict_regions": 5,
+    "route_conflict_fraction": 0.16463414634146342,
+    "required_route_conflicts": 2
+  },
+  {
+    "seed": 10003,
+    "frigate_heading_deg": 0.0,
+    "frigate_initial_nm": [
+      35.86955458923529,
+      13.584125213198812
+    ],
+    "storm_area_scale": 1.002459244509415,
+    "route_conflict_regions": 2,
+    "route_conflict_fraction": 0.2247191011235955,
+    "required_route_conflicts": 2
+  },
+  {
+    "seed": 10004,
+    "frigate_heading_deg": 135.0,
+    "frigate_initial_nm": [
+      48.58728302930909,
+      27.198161112250077
+    ],
+    "storm_area_scale": 1.2418229976297472,
+    "route_conflict_regions": 3,
+    "route_conflict_fraction": 0.11678832116788321,
+    "required_route_conflicts": 2
+  },
+  {
+    "seed": 10005,
+    "frigate_heading_deg": 135.0,
+    "frigate_initial_nm": [
+      6.266573865691821,
+      48.97279202083533
+    ],
+    "storm_area_scale": 1.3330097215317978,
+    "route_conflict_regions": 2,
+    "route_conflict_fraction": 0.10989010989010989,
+    "required_route_conflicts": 2
+  },
+  {
+    "seed": 10006,
+    "frigate_heading_deg": 0.0,
+    "frigate_initial_nm": [
+      54.11671684907944,
+      47.24562787129341
+    ],
+    "storm_area_scale": 1.0279152846742523,
+    "route_conflict_regions": 2,
+    "route_conflict_fraction": 0.06467661691542288,
+    "required_route_conflicts": 2
+  },
+  {
+    "seed": 10007,
+    "frigate_heading_deg": 45.0,
+    "frigate_initial_nm": [
+      22.932158903362527,
+      17.020708400080068
+    ],
+    "storm_area_scale": 1.3808072294594966,
+    "route_conflict_regions": 2,
+    "route_conflict_fraction": 0.21333333333333335,
+    "required_route_conflicts": 2
+  },
+  {
+    "seed": 10008,
+    "frigate_heading_deg": 0.0,
+    "frigate_initial_nm": [
+      71.42410082397431,
+      15.251346582821212
+    ],
+    "storm_area_scale": 1.4649997892330102,
+    "route_conflict_regions": 2,
+    "route_conflict_fraction": 0.10614525139664804,
+    "required_route_conflicts": 2
+  },
+  {
+    "seed": 10009,
+    "frigate_heading_deg": 45.0,
+    "frigate_initial_nm": [
+      7.273774193907634,
+      36.60416275365054
+    ],
+    "storm_area_scale": 1.1044026030026324,
+    "route_conflict_regions": 2,
+    "route_conflict_fraction": 0.10784313725490197,
+    "required_route_conflicts": 2
+  },
+  {
+    "seed": 10010,
+    "frigate_heading_deg": 135.0,
+    "frigate_initial_nm": [
+      2.4403432172667316,
+      39.263253165301094
+    ],
+    "storm_area_scale": 1.3316421332846144,
+    "route_conflict_regions": 2,
+    "route_conflict_fraction": 0.21428571428571427,
+    "required_route_conflicts": 2
+  }
+]
