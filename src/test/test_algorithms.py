@@ -129,6 +129,19 @@ class AlgorithmTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "residual heading offsets"):
                 load_checkpoint(incompatible, path)
 
+    def test_dqn_empty_mask(self) -> None:
+        agent = DQNAgent(self.env.action_count, self.observation, epsilon=1.0, batch_size=1, n_step=1)
+        blocked = dict(self.observation, action_mask=self.observation["action_mask"] * 0)
+        for deterministic in (False, True):
+            self.assertEqual(agent.predict(blocked, deterministic=deterministic)[0], 0)
+        with torch.no_grad():
+            for network in (agent.online, agent.target):
+                for parameter in network.parameters():
+                    parameter.zero_()
+            agent.target.value.bias.fill_(10)
+        agent.observe(Transition(self.observation, 0, 1.0, blocked, False))
+        self.assertAlmostEqual(agent.update()["loss"], 0.5)
+
     def test_parallel_ppo_reports_every_episode(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             config_path = Path(directory) / "ppo.json"

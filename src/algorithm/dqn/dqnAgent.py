@@ -64,7 +64,9 @@ class DQNAgent:
         with torch.no_grad():
             q_values = self.online(tensors)[0]
         valid = [index for index, enabled in enumerate(observation["action_mask"]) if enabled]
-        if not deterministic and self._rng.random() < self.epsilon:
+        if not valid:
+            action = 0
+        elif not deterministic and self._rng.random() < self.epsilon:
             action = self._rng.choice(valid)
         else:
             masked = q_values.masked_fill(~tensors["action_mask"][0], -torch.inf)
@@ -145,6 +147,7 @@ class DQNAgent:
             target_next = (
                 self.target(next_observations).gather(1, next_actions.unsqueeze(1)).squeeze(1)
             )
+            target_next = target_next.masked_fill(~next_observations["action_mask"].any(dim=1), 0.0)
             discounts = rewards.new_tensor([self.discount_factor**item.horizon for item in transitions])
             targets = rewards + (1.0 - dones) * discounts * target_next
         td_errors = targets - predictions
