@@ -53,7 +53,7 @@ class DQNAgent:
         self.target_update_interval = target_update_interval
         self.epsilon = epsilon
         self._rng = random.Random(seed)
-        self._n_step_queue: deque[Transition] = deque()
+        self._queues: dict[int, deque[Transition]] = {}
         self.update_count = 0
 
     def predict(
@@ -73,17 +73,33 @@ class DQNAgent:
             action = int(torch.argmax(masked).item())
         return action, {"q_value": float(q_values[action].item())}
 
-    def _emit_n_step(self) -> None:
-        if not self._n_step_queue:
+    def predict_batch(self, observations):
+        tensors = observations_to_tensors(observations, self.device)
+        self.online.eval()
+        with torch.no_grad():
+            greedy = (
+                self.online(tensors)
+                .masked_fill(~tensors["action_mask"], -torch.inf)
+                .argmax(1)
+                .tolist()
+            )
+        for index, observation in enumerate(observations):
+            valid = np.flatnonzero(observation["action_mask"]).tolist()
+            if valid and self._rng.random() < self.epsilon:
+                greedy[index] = self._rng.choice(valid)
+        return greedy
+
+    def _emit_n_step(self, queue) -> None:
+        if not queue:
             return
         reward = 0.0
-        final = self._n_step_queue[0]
-        for index, transition in enumerate(self._n_step_queue):
+        final = queue[0]
+        for index, transition in enumerate(queue):
             reward += self.discount_factor**index * transition.reward
             final = transition
             if transition.done or index + 1 >= self.n_step:
                 break
-        first = self._n_step_queue[0]
+        first = queue[0]
         self.replay.add(
             Transition(
                 first.observation,
@@ -94,9 +110,9 @@ class DQNAgent:
                 index + 1,
             )
         )
-        self._n_step_queue.popleft()
+        queue.popleft()
 
-    def observe(self, transition: Transition) -> None:
+    def observe(self, transition: Transition, lane: int = 0) -> None:
         compact = Transition(
             compress_observation(transition.observation),
             transition.action,
@@ -104,15 +120,17 @@ class DQNAgent:
             compress_observation(transition.next_observation),
             transition.done,
         )
-        self._n_step_queue.append(compact)
-        if len(self._n_step_queue) >= self.n_step:
-            self._emit_n_step()
+        queue = self._queues.setdefault(lane, deque())
+        queue.append(compact)
+        if len(queue) >= self.n_step:
+            self._emit_n_step(queue)
         if transition.done:
-            self.end_segment()
+            self.end_segment(lane)
 
-    def end_segment(self) -> None:
-        while self._n_step_queue:
-            self._emit_n_step()
+    def end_segment(self, lane: int = 0) -> None:
+        queue = self._queues.pop(lane, None)
+        while queue:
+            self._emit_n_step(queue)
 
     def update(self) -> dict[str, float]:
         if len(self.replay) < self.batch_size:
@@ -148,7 +166,9 @@ class DQNAgent:
                 self.target(next_observations).gather(1, next_actions.unsqueeze(1)).squeeze(1)
             )
             target_next = target_next.masked_fill(~next_observations["action_mask"].any(dim=1), 0.0)
-            discounts = rewards.new_tensor([self.discount_factor**item.horizon for item in transitions])
+            discounts = rewards.new_tensor(
+                [self.discount_factor**item.horizon for item in transitions]
+            )
             targets = rewards + (1.0 - dones) * discounts * target_next
         td_errors = targets - predictions
         loss = F.smooth_l1_loss(predictions, targets)

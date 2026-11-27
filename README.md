@@ -62,6 +62,8 @@ DQN/SAC 的 Ubuntu 环境准备：在仓库根目录用 Python 3.11–3.13 的�
 
 两阶段在同一 `--run-dir` 下运行（默认 `build/matched/dqn` 或 `build/matched/sac`）。`pretrain.resume.pt` 仅用于从自己的可信预训练产物续训，包含回放池、优化器和随机数状态；保留整个目录，包括预训练阶段选出的最佳模型。`pretrain.jsonl`、`train.jsonl` 与终端同步记录进度、损失、场景与验证结果。同一阶段拒绝覆盖已有日志；新实验使用新目录。跨阶段最佳权重为 `dqn.best.pt` 或 `sac.best.pt`。例如：`python scripts/evaluate.py dqn --checkpoint build/matched/dqn/dqn.best.pt --max-steps 1200`。
 
+单个 DQN 或 SAC 可添加 `--num-envs 4`：多个 CPU 进程并行推进场景，一个学习器批量选动作并逐条更新。默认 `--num-envs 1`，预训练与正式训练可用不同的并行度。并行采样改变经验到达顺序，但不改变场景交互配额、每步更新次数或验证边界。`progress` 中的 `steps_per_second` 表示当前一组场景的采样与学习吞吐量，不含初始化和验证；实际加速取决于环境、学习器和进程通信开销。
+
 查看 PPO 训练曲线：
 
 ```bash

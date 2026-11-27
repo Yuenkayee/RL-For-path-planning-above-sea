@@ -8,6 +8,7 @@ import hashlib
 import json
 from dataclasses import asdict
 from pathlib import Path
+from time import monotonic
 
 import torch
 
@@ -19,6 +20,7 @@ from env.returnEnv import ReturnEnv
 from .config import load_algorithm_config
 from .curriculum import DEFAULT_CURRICULUM, parameters_for_stage, stage_for_episode
 from .evaluator import evaluate_policy
+from .parallelCollector import Collector
 from .trainPPO import (
     _evaluation_score,
     _route_conflict_requirement,
@@ -53,7 +55,9 @@ def atomic_save(payload, path):
     temporary.replace(path)
 
 
-def train(method, phase, folder, device):
+def train(method, phase, folder, device, num_envs=1):
+    if num_envs < 1:
+        raise ValueError("num_envs must be positive")
     rows, validation = reference()
     ppo = load_algorithm_config(CONFIG / "ppoConfig.json")
     options = load_algorithm_config(CONFIG / f"{method}Config.json")
@@ -82,14 +86,20 @@ def train(method, phase, folder, device):
     env = ReturnEnv()
     base = env._base_weather_parameters
     validation_weather = parameters_for_stage(base, DEFAULT_CURRICULUM[-1])
-    with log_path.open("x", buffering=1) as stream:
+    with log_path.open("x", buffering=1) as stream, Collector(num_envs, env) as collector:
 
         def log(event, **values):
             line = json.dumps(dict(event=event, algorithm=method, phase=phase, **values))
             print(line, flush=True)
             print(line, file=stream, flush=True)
 
-        log("start", device=device, reference_steps=1991807, fingerprint=fingerprint)
+        log(
+            "start",
+            device=device,
+            num_envs=num_envs,
+            reference_steps=1991807,
+            fingerprint=fingerprint,
+        )
         actual = _validate_fixed_evaluation_scenarios(
             env, seeds=seeds, minimum_route_conflicts=conflicts, log_dir=folder
         )
@@ -102,23 +112,27 @@ def train(method, phase, folder, device):
         first = 0 if phase == "pretrain" else PRETRAIN
         last = PRETRAIN if phase == "pretrain" else len(rows)
         agent = None
-        for episode, quota, seed in rows[first:last]:
-            stage = stage_for_episode(episode - 1, len(rows))
-            env._base_weather_parameters = parameters_for_stage(base, stage)
-            required = (
-                _route_conflict_requirement(
-                    episode - 1 - 1750,
-                    ppo["dynamic_route_conflict_probability"],
-                    ppo["dynamic_multi_route_conflict_probability"],
+        cursor = first
+        while cursor < last:
+            stop = min(last, cursor + num_envs, (cursor // interval + 1) * interval)
+            group = rows[cursor:stop]
+            scenarios = []
+            for episode, _quota, seed in group:
+                stage = stage_for_episode(episode - 1, len(rows))
+                required = (
+                    _route_conflict_requirement(
+                        episode - 1 - 1750,
+                        ppo["dynamic_route_conflict_probability"],
+                        ppo["dynamic_multi_route_conflict_probability"],
+                    )
+                    if stage.moving_weather
+                    else 0
                 )
-                if stage.moving_weather
-                else 0
-            )
-            reset = {"minimum_route_conflicts": required}
-            obs, _ = env.reset(seed=seed, options=reset)
+                scenarios.append((stage, seed, required))
+            observations = collector.batch("start", enumerate(scenarios))
             if agent is None:
                 cls = DQNAgent if method == "dqn" else SACAgent
-                agent = cls(env.action_count, obs, device=device, seed=0, **options)
+                agent = cls(env.action_count, observations[0], device=device, seed=0, **options)
                 if first:
                     state = torch.load(handoff, map_location="cpu", weights_only=False)
                     if (
@@ -138,36 +152,59 @@ def train(method, phase, folder, device):
                         torch.cuda.set_rng_state(state["cuda_rng"])
                     total, best = state["steps"], state["best"]
                     del state
-            reward_sum = 0.0
-            resets = 0
-            for step in range(1, quota + 1):
-                action, _ = agent.predict(obs)
-                next_obs, reward, terminated, truncated, info = env.step(action)
-                done = terminated or truncated
-                agent.observe(Transition(obs, action, reward, next_obs, done))
-                if method == "dqn" and step == quota and not done:
-                    agent.end_segment()
-                metrics = agent.update()
-                total += 1
-                reward_sum += reward
-                obs = next_obs
-                if total % 100 == 0:
-                    log("progress", steps=total, slot=episode, **metrics)
-                if done and step < quota:
-                    obs, _ = env.reset(seed=seed, options=reset)
-                    resets += 1
-            log(
-                "scenario",
-                slot=episode,
-                seed=seed,
-                steps=total,
-                quota=quota,
-                stage=stage.name,
-                required_conflicts=required,
-                restarts=resets,
-                reward=reward_sum,
-                last_outcome=info.get("outcome"),
-            )
+            rewards = [0.0] * len(group)
+            restarts = [0] * len(group)
+            started, initial_steps = monotonic(), total
+            for step in range(1, max(row[1] for row in group) + 1):
+                active = [lane for lane, row in enumerate(group) if step <= row[1]]
+                batch = [observations[lane] for lane in active]
+                actions = (
+                    agent.predict_batch(batch) if num_envs > 1 else [agent.predict(batch[0])[0]]
+                )
+                results = collector.batch(
+                    "step",
+                    [
+                        (lane, (action, step == group[lane][1]))
+                        for lane, action in zip(active, actions, strict=True)
+                    ],
+                )
+                for lane, action, result in zip(active, actions, results, strict=True):
+                    episode, quota, seed = group[lane]
+                    next_obs, reward, done, outcome, reset_obs = result
+                    transition = Transition(observations[lane], action, reward, next_obs, done)
+                    if method == "dqn":
+                        agent.observe(transition, lane)
+                        if step == quota:
+                            agent.end_segment(lane)
+                    else:
+                        agent.observe(transition)
+                    metrics = agent.update()
+                    total += 1
+                    rewards[lane] += reward
+                    observations[lane] = next_obs if reset_obs is None else reset_obs
+                    restarts[lane] += int(reset_obs is not None)
+                    if total % 100 == 0:
+                        log(
+                            "progress",
+                            steps=total,
+                            slot=episode,
+                            steps_per_second=(total - initial_steps) / (monotonic() - started),
+                            **metrics,
+                        )
+                    if step == quota:
+                        log(
+                            "scenario",
+                            slot=episode,
+                            seed=seed,
+                            steps=total,
+                            quota=quota,
+                            stage=scenarios[lane][0].name,
+                            required_conflicts=scenarios[lane][2],
+                            restarts=restarts[lane],
+                            reward=rewards[lane],
+                            last_outcome=outcome,
+                        )
+            cursor = episode = stop
             metadata = dict(episode=episode, steps=total, fingerprint=fingerprint)
             if episode % interval == 0:
                 log("validation_start", **metadata)
@@ -214,7 +251,15 @@ def main(method):
     parser.add_argument("--phase", required=True, choices=("pretrain", "train"))
     parser.add_argument("--run-dir", type=Path, default=ROOT / "build" / "matched" / method)
     parser.add_argument("--device", choices=("cuda", "cpu"), default="cuda")
+    parser.add_argument(
+        "--num-envs",
+        type=int,
+        default=1,
+        help="CPU simulation processes per learner; 1 uses the original local environment",
+    )
     args = parser.parse_args()
     if args.device == "cuda" and not torch.cuda.is_available():
         parser.error("CUDA unavailable; check the server or explicitly select --device cpu")
-    train(method, args.phase, args.run_dir, args.device)
+    if args.num_envs < 1:
+        parser.error("--num-envs must be positive")
+    train(method, args.phase, args.run_dir, args.device, args.num_envs)

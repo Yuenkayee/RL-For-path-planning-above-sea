@@ -78,6 +78,12 @@ class SACAgent:
         action = int(actions[0].item())
         return action, {"probability": float(probabilities[0, action].item())}
 
+    def predict_batch(self, observations):
+        tensors = observations_to_tensors(observations, self.device)
+        self.network.eval()
+        with torch.no_grad():
+            return Categorical(logits=self.network.actor_logits(tensors)).sample().tolist()
+
     def observe(self, transition: Transition) -> None:
         self.replay.add(
             Transition(
