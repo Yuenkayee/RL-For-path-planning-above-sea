@@ -42,6 +42,14 @@ def test_two_phases(method, num_envs, tmp_path, monkeypatch, capsys):
         assert logs[-1] in capsys.readouterr().out
         assert json.loads(logs[-1])["steps"] == (7 if phase == "pretrain" else 16)
         events = [json.loads(line) for line in logs]
+        if phase == "pretrain" and num_envs == 1:
+            branch = tmp_path / "warm"
+            matched.train(method, "train", branch, "cpu", 1, tmp_path / f"{method}.best.pt")
+            resumed = [
+                json.loads(line) for line in (branch / "train.jsonl").read_text().splitlines()
+            ]
+            assert [item["slot"] for item in resumed if item["event"] == "scenario"] == [3, 4]
+            assert resumed[-1]["steps"] == 16
         assert sum(event["quota"] for event in events if event["event"] == "scenario") == (
             7 if phase == "pretrain" else 9
         )

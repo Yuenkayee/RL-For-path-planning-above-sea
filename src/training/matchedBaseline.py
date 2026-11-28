@@ -55,7 +55,7 @@ def atomic_save(payload, path):
     temporary.replace(path)
 
 
-def train(method, phase, folder, device, num_envs=1):
+def train(method, phase, folder, device, num_envs=1, warm_start_best=None):
     if num_envs < 1:
         raise ValueError("num_envs must be positive")
     rows, validation = reference()
@@ -80,7 +80,25 @@ def train(method, phase, folder, device, num_envs=1):
     ).hexdigest()
     folder.mkdir(parents=True, exist_ok=True)
     handoff = folder / "pretrain.resume.pt"
-    if phase == "train" and not handoff.exists():
+    warm = None
+    if warm_start_best is not None:
+        if phase != "train" or any(folder.iterdir()):
+            raise ValueError("Warm start requires --phase train and a new empty --run-dir")
+        warm = torch.load(warm_start_best, map_location="cpu", weights_only=False)
+        meta = warm["metadata"]
+        slot = meta["episode"]
+        if (
+            warm["agent"]["algorithm"] != method
+            or meta["fingerprint"] != fingerprint
+            or not 0 < slot <= len(rows)
+            or slot % interval
+            or len(meta["score"]) != 3
+            or meta["steps"] != sum(row[1] for row in rows[:slot])
+        ):
+            raise ValueError("Best checkpoint does not match this algorithm or schedule")
+        if slot == len(rows):
+            raise ValueError("Best checkpoint already completed the entire training budget")
+    elif phase == "train" and not handoff.exists():
         raise FileNotFoundError(f"Run pretrain first: missing {handoff}")
     log_path = folder / f"{phase}.jsonl"
     env = ReturnEnv()
@@ -110,6 +128,17 @@ def train(method, phase, folder, device, num_envs=1):
         total = 0
         best = None
         first = 0 if phase == "pretrain" else PRETRAIN
+        if warm is not None:
+            first, total, best = slot, meta["steps"], tuple(meta["score"])
+            atomic_save(warm, folder / f"{method}.best.pt")
+            log(
+                "warm_start",
+                source=str(warm_start_best),
+                completed_slots=first,
+                steps=total,
+                replay_restored=False,
+                rng_restored=False,
+            )
         last = PRETRAIN if phase == "pretrain" else len(rows)
         agent = None
         cursor = first
@@ -133,7 +162,10 @@ def train(method, phase, folder, device, num_envs=1):
             if agent is None:
                 cls = DQNAgent if method == "dqn" else SACAgent
                 agent = cls(env.action_count, observations[0], device=device, seed=0, **options)
-                if first:
+                if warm is not None:
+                    agent.load_state_dict(warm["agent"])
+                    warm = None
+                elif first:
                     state = torch.load(handoff, map_location="cpu", weights_only=False)
                     if (
                         state["fingerprint"],
@@ -250,6 +282,11 @@ def main(method):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--phase", required=True, choices=("pretrain", "train"))
     parser.add_argument("--run-dir", type=Path, default=ROOT / "build" / "matched" / method)
+    parser.add_argument(
+        "--warm-start-best",
+        type=Path,
+        help="Continue after a trusted best checkpoint with an empty replay buffer in a new directory",
+    )
     parser.add_argument("--device", choices=("cuda", "cpu"), default="cuda")
     parser.add_argument(
         "--num-envs",
@@ -262,4 +299,4 @@ def main(method):
         parser.error("CUDA unavailable; check the server or explicitly select --device cpu")
     if args.num_envs < 1:
         parser.error("--num-envs must be positive")
-    train(method, args.phase, args.run_dir, args.device, args.num_envs)
+    train(method, args.phase, args.run_dir, args.device, args.num_envs, args.warm_start_best)
