@@ -416,7 +416,7 @@ class ReturnEnv(gym.Env):
             guidance_vector=guidance_vector,
         )
 
-    def step(self, action: int) -> tuple[dict[str, Any], float, bool, bool, dict[str, Any]]:
+    def step(self, action: int, *, measured_motion=None) -> tuple[dict[str, Any], float, bool, bool, dict[str, Any]]:
         if self._done:
             raise RuntimeError("episode is done; call reset before step")
         if isinstance(action, bool) or not isinstance(action, (int, np.integer)):
@@ -446,12 +446,21 @@ class ReturnEnv(gym.Env):
             reference_heading,
             self.config.residual_heading_offsets_deg,
         )
-        self.helicopter.select_motion(moving=moving, heading_deg=heading)
+        if measured_motion is None:
+            self.helicopter.select_motion(moving=moving, heading_deg=heading)
+        else:
+            position, ground_speed, course, dt, event = measured_motion
+            if not 0 < dt <= self.config.control_step_seconds + 1e-8:
+                raise ValueError('Invalid measured interval')
+            self.helicopter.x_nm, self.helicopter.y_nm = position
+            self.helicopter.heading_deg = course
+            self.helicopter.speed_knots = ground_speed
         if moving and self._previous_moving:
             heading_change = abs((self.helicopter.heading_deg - previous_heading + 180.0) % 360.0 - 180.0)
             if heading_change > 1e-6:
                 self._heading_change_steps += 1
-        self.helicopter.step(dt)
+        if measured_motion is None:
+            self.helicopter.step(dt)
         self.frigate.step(dt)
         self.elapsed_seconds += dt
         self._weather_elapsed_seconds += dt
@@ -477,10 +486,13 @@ class ReturnEnv(gym.Env):
         terminated = False
         truncated = False
 
-        if not inside_map(end, self.weather_map.area_size_nm):
+        if measured_motion is not None and event in {'out_of_bounds','storm_collision'}:
+            outcome = event
+            terminated = True
+        elif not inside_map(end, self.weather_map.area_size_nm):
             outcome = "out_of_bounds"
             terminated = True
-        elif not segment_is_clear(self.weather_map, start, end):
+        elif (not segment_is_clear(self.weather_map, start, end) if measured_motion is None else not segment_is_clear(self.weather_map, end, end)):
             outcome = "storm_collision"
             terminated = True
         else:
