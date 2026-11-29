@@ -147,6 +147,7 @@ def main():
     parser.add_argument("phase", choices=["check", "pretest", "formal", "report", "replay"])
     parser.add_argument("--seed", type=int, help="Formal scenario seed for diagnostic replay")
     parser.add_argument("--workers", type=int, default=1)
+    parser.add_argument("--matlab-sessions", help="Reuse dedicated, logged-in named sessions, e.g. Heli1,Heli2")
     parser.add_argument("--out", type=Path, default=ROOT / "build/closed-loop")
     parser.add_argument(
         "--checkpoint",
@@ -166,6 +167,21 @@ def main():
         report(out)
         return
     import subprocess
+
+    check_statement = "assert(license('test','Simulink') && license('test','Control_Toolbox') && license('test','Robust_Toolbox'));assert(exist('hinfsyn','file')~=0);disp(version)"
+    if args.matlab_sessions is not None:
+        from session_pool.client import names_from
+
+        try:
+            names = names_from(args.matlab_sessions)
+        except ValueError as exc:
+            parser.error(str(exc))
+        if args.workers > len(names):
+            parser.error('--workers must not exceed the number of shared sessions')
+        adapter = str(ROOT / 'scripts/session_pool/client.sh')
+        os.environ.update(MATLAB_BIN=adapter, HELI_ENGINE_PYTHON=sys.executable, HELI_MATLAB_SESSIONS=','.join(names))
+        for name in names:
+            subprocess.run([adapter, '-batch', check_statement], env={**os.environ, 'HELI_MATLAB_SESSIONS': name}, check=True, timeout=120)
 
     matlab = shutil.which(os.getenv("MATLAB_BIN", "matlab"))
     if not matlab:
@@ -194,15 +210,16 @@ def main():
         cases=scenarios(cfg["seed"]),
         pretest_cases=pretest_cases(cfg["seed"]),
     )
-    if args.phase == "check":
+    if args.phase == "check" and args.matlab_sessions is None:
         subprocess.run(
             [
                 matlab,
                 "-batch",
-                "assert(license('test','Simulink') && license('test','Control_Toolbox') && license('test','Robust_Toolbox'));assert(exist('hinfsyn','file')~=0);disp(version)",
+                check_statement,
             ],
             check=True,
         )
+    if args.phase == 'check':
         print("Dependencies and input files present. Run pretest to exercise the model.")
         return
     with (out / "run.lock").open("a") as lock:
