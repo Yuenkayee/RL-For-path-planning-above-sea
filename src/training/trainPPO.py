@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import functools
 import json
-import math
 import random
 import time
 from collections.abc import Sequence
@@ -26,6 +25,7 @@ from model.weatherSystem import SimulationParameters
 from .checkpoint import save_checkpoint
 from .config import load_algorithm_config
 from .curriculum import DEFAULT_CURRICULUM, parameters_for_stage, stage_for_episode
+from .curriculum import route_conflict_requirement as _route_conflict_requirement
 from .evaluator import EvaluationResult, evaluate_policy
 
 
@@ -45,24 +45,6 @@ class _EpisodeMetric:
     hard_seed_pool_size: int
     episode_seed: int
     hard_seed_replay: bool
-
-
-def _route_conflict_requirement(
-    dynamic_episode_index: int,
-    conflict_probability: float,
-    multi_conflict_probability: float,
-) -> int:
-    """Assign exact repeating quotas without relying on random Bernoulli sampling."""
-    if dynamic_episode_index < 0:
-        return 0
-    slot = dynamic_episode_index % 100
-    multi_slots = math.ceil(100 * multi_conflict_probability)
-    conflict_slots = math.ceil(100 * conflict_probability)
-    if slot < multi_slots:
-        return 2
-    if slot < conflict_slots:
-        return 1
-    return 0
 
 
 class _EpisodeSequenceEnv(gym.Wrapper):

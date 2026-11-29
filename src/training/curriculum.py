@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, replace
 
 from model.weatherSystem import SimulationParameters
@@ -31,11 +32,20 @@ DEFAULT_CURRICULUM = (
 _STAGE_END_PROGRESS = (0.15, 0.35, 0.60, 1.0)
 
 
+def route_conflict_requirement(
+    dynamic_episode_index, conflict_probability, multi_conflict_probability
+):
+    if dynamic_episode_index < 0:
+        return 0
+    slot = dynamic_episode_index % 100
+    if slot < math.ceil(100 * multi_conflict_probability):
+        return 2
+    return int(slot < math.ceil(100 * conflict_probability))
+
+
 def stage_for_progress(progress: float) -> CurriculumStage:
     bounded = min(1.0, max(0.0, progress))
-    for stage, end_progress in zip(
-        DEFAULT_CURRICULUM, _STAGE_END_PROGRESS, strict=True
-    ):
+    for stage, end_progress in zip(DEFAULT_CURRICULUM, _STAGE_END_PROGRESS, strict=True):
         if bounded < end_progress:
             return stage
     return DEFAULT_CURRICULUM[-1]

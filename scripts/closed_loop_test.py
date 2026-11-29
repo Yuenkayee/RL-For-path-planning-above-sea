@@ -15,7 +15,7 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 from closed_loop.bridge import matlab_worker
-from closed_loop.flight import check_initial_feedback, flight, scenarios
+from closed_loop.flight import check_initial_feedback, flight, pretest_cases, scenarios
 
 
 def save(path, value):
@@ -115,7 +115,7 @@ def run_pair(case, cfg, checkpoint, folder, phase):
         reserve(folder, [phase, case["seed"], mode])
         print(f"START {phase} {case['seed']} {mode}", flush=True)
         try:
-            limit = 3 if phase == "pretest" else 1200
+            limit = 1200
             if mode == "closed":
                 with matlab_worker(folder / f"matlab-{os.getpid()}.log") as backend:
                     result = flight(case, cfg, checkpoint, folder, mode, backend, limit)
@@ -134,6 +134,12 @@ def run_pair(case, cfg, checkpoint, folder, phase):
     ]
     if values[0]["initial"] != values[1]["initial"]:
         raise ValueError("Unpaired initial scenario")
+    if phase == "pretest":
+        if any(row["outcome"] == "pretest_cutoff" for row in values):
+            raise RuntimeError("Pretest ended without a mission outcome")
+        from closed_loop.animation import render_pair
+
+        print(f"GIF {render_pair(folder, case['seed'])}", flush=True)
 
 
 def main():
@@ -167,6 +173,8 @@ def main():
     inputs = [
         args.checkpoint,
         args.config,
+        ROOT / 'config/ppoReference.csv',
+        ROOT / 'config/ppoConfig.json',
         *[
             ROOT / "config" / name
             for name in ("envConfig.json", "plannerConfig.json", "weatherConfig.json")
@@ -177,11 +185,14 @@ def main():
         *sorted((ROOT / "scripts/closed_loop").glob("*.m")),
         *sorted((ROOT / "src/closed_loop").glob("*.py")),
         ROOT / "src/env/returnEnv.py",
+        ROOT / "src/training/curriculum.py",
+        ROOT / "src/model/weatherSystem.py",
     ]
     manifest = dict(
         inputs={p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in inputs},
         config=cfg,
         cases=scenarios(cfg["seed"]),
+        pretest_cases=pretest_cases(cfg["seed"]),
     )
     if args.phase == "check":
         subprocess.run(
@@ -210,7 +221,7 @@ def main():
             return
         cases = manifest["cases"]
         if phase == "pretest":
-            cases = [dict(cases[0], seed=cfg["seed"] - 1)]
+            cases = manifest["pretest_cases"]
         elif not (out / "pretest.ok").exists():
             parser.error("Run pretest successfully first")
         with ProcessPoolExecutor(max_workers=args.workers) as pool:
@@ -226,7 +237,7 @@ def main():
                 raise
         if phase == "pretest":
             exercise(folder, cfg)
-            (out / "pretest.ok").write_text("paired smoke test passed\n")
+            (out / "pretest.ok").write_text("Three full paired flights, animations and maneuver checks completed\n")
         else:
             from closed_loop.report import report
 

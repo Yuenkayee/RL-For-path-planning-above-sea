@@ -1,10 +1,9 @@
 """Paired approach flights. SI/NED internally, knots only at the Simulink boundary."""
 
 import gzip
-import itertools
 import json
 import math
-from dataclasses import replace
+from pathlib import Path
 
 import numpy as np
 
@@ -14,18 +13,61 @@ from env.returnEnv import ReturnEnv
 from env.termination import inside_map
 from model.weatherSystem import SimulationParameters
 from training.checkpoint import load_checkpoint
+from training.curriculum import (
+    DEFAULT_CURRICULUM,
+    parameters_for_stage,
+    route_conflict_requirement,
+    stage_for_episode,
+)
 
 KNOT = 0.514444
 FIELDS = "time n e d vn ve vd phi theta psi raw_n raw_e raw_d cmd_n cmd_e cmd_d ref_n ref_e ref_d ship_n ship_e action course clearance physical_vn physical_ve physical_vd edge frame".split()
 
 
 def scenarios(seed):
-    return [
-        dict(area=area, count=count, speed=speed, seed=seed + 9 * index + rep)
-        for index, (area, count, speed) in enumerate(
-            itertools.product((1.0, 1.25, 1.5), (8, 12, 16), (0, 16, 32))
+    config_dir = Path(__file__).resolve().parents[2] / "config"
+    config = json.loads((config_dir / "ppoConfig.json").read_text())
+    with (config_dir / "ppoReference.csv").open() as reference:
+        total = sum(1 for line in reference if line.strip()) - 1
+    first_dynamic = next(
+        index for index in range(total) if stage_for_episode(index, total).moving_weather
+    )
+    full_slots = [
+        index
+        for index in range(total)
+        if stage_for_episode(index, total).name == "full_dynamic_weather"
+    ]
+    cases = []
+    for index in range(243):
+        slot = full_slots[(2 * index + 1) * len(full_slots) // (2 * 243)]
+        stage = stage_for_episode(slot, total)
+        conflicts = (
+            route_conflict_requirement(
+                slot - first_dynamic,
+                config["dynamic_route_conflict_probability"],
+                config["dynamic_multi_route_conflict_probability"],
+            )
+            if stage.moving_weather
+            else 0
         )
-        for rep in range(9)
+        cases.append(
+            dict(
+                seed=seed + index,
+                curriculum_stage=stage.name,
+                minimum_route_conflicts=conflicts,
+                reference_episode=slot + 1,
+            )
+        )
+    return cases
+
+
+def pretest_cases(seed):
+    return [
+        dict(curriculum_stage=stage, seed=seed - offset, minimum_route_conflicts=required)
+        for offset, (stage, required) in enumerate(
+            (("full_dynamic_weather", 1), ("full_dynamic_weather", 1), ("full_dynamic_weather", 2)),
+            1,
+        )
     ]
 
 
@@ -52,20 +94,19 @@ def correction(reference, position, feed, previous, cfg, duration):
     )
 
 
-def flight(case, cfg, checkpoint, folder, mode, backend=None, limit=1200):
+def weather_for_case(case):
     params = SimulationParameters.from_json()
-    env = ReturnEnv(
-        weather_parameters=replace(
-            params,
-            weather=replace(
-                params.weather,
-                storm_area_scale_range=(case["area"],) * 2,
-                maximum_storm_count=case["count"],
-                storm_motion_speed_knots=case["speed"],
-            ),
-        )
+    stage = next(stage for stage in DEFAULT_CURRICULUM if stage.name == case["curriculum_stage"])
+    return parameters_for_stage(params, stage)
+
+
+def flight(case, cfg, checkpoint, folder, mode, backend=None, limit=1200):
+    params = weather_for_case(case)
+    env = ReturnEnv(weather_parameters=params)
+    obs, initial = env.reset(
+        seed=case["seed"],
+        options={"minimum_route_conflicts": case.get("minimum_route_conflicts", 0)},
     )
-    obs, initial = env.reset(seed=case["seed"])
     env.helicopter.speed_knots = cfg["planning_initial_north_knots"]
     env.helicopter.heading_deg = 0.0
     obs = env._observation()
@@ -267,13 +308,18 @@ def flight(case, cfg, checkpoint, folder, mode, backend=None, limit=1200):
         **{name: data[:, i] for i, name in enumerate(FIELDS)},
         weather=np.asarray(frames),
         shape=env.weather_map.global_grid.shape,
+        map_size_nm=env.weather_map.area_size_nm,
     )
     env.close()
-    return dict(
-        **case,
+    return case | dict(
+        area=initial["episode_config"]["storm_area_scale"],
+        count=params.weather.maximum_storm_count,
+        speed=params.weather.storm_motion_speed_knots,
+        initial_storm_count=params.weather.initial_storm_count,
         mode=mode,
         outcome=event or "pretest_cutoff",
         duration=elapsed,
         decisions=len(steps),
+        avoidance_decision_steps=info["avoidance_decision_steps"],
         initial=initial["episode_config"],
     )

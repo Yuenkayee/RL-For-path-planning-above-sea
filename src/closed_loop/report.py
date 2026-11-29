@@ -151,9 +151,11 @@ def report(out):
         plt.close(fig)
 
     for case in manifest["cases"]:
-        groups[case["area"], case["count"], case["speed"]].append(case)
+        if "curriculum_stage" not in case:
+            raise ValueError("Legacy parameter-sweep manifest: use its original reporting version")
+        groups[case["curriculum_stage"], case["minimum_route_conflicts"]].append(case)
     for group, cases in groups.items():
-        common = dict(zip(("area", "count", "speed"), group, strict=True))
+        common = dict(zip(("curriculum_stage", "minimum_route_conflicts"), group, strict=True))
         runs = {mode: [] for mode in MODES}
         paired = []
         for case in cases:
@@ -267,54 +269,48 @@ def report(out):
     table(folder, "flight_metrics", metrics_rows)
     names = list(groups)
     idx = np.arange(len(names))
-    lab = [f"{a}/{b}/{c}" for a, b, c in names]
-    fig, axes = plt.subplots(2, 3, figsize=(12, 7))
-    for mode, axrow in zip(MODES, axes, strict=True):
-        for wind, ax in zip((0, 16, 32), axrow, strict=True):
-            rows = [r for r in terminations if r["mode"] == mode and r["speed"] == wind]
-            matrix = np.array([r["success"] / r["n"] if r["n"] else np.nan for r in rows]).reshape(
-                3, 3
-            )
-            ax.imshow(matrix, vmin=0, vmax=1, cmap="Blues")
-            ax.set(
-                title=f"{mode}: {wind} kn",
-                xticks=range(3),
-                xticklabels=[8, 12, 16],
-                yticks=range(3),
-                yticklabels=[1, 1.25, 1.5],
-            )
-            for cell, r in enumerate(rows):
-                ax.text(
-                    cell % 3, cell // 3, f"{r['success']}/{r['n']}", ha="center", color="darkorange"
-                )
+    lab = [f"{stage}/{required}" for stage, required in names]
+    fig, ax = plt.subplots(figsize=(12, 4))
+    for offset, mode in enumerate(MODES):
+        rows = [row for row in terminations if row["mode"] == mode]
+        ax.bar(
+            idx + (offset - 0.5) * 0.4,
+            [row["success"] / row["n"] if row["n"] else np.nan for row in rows],
+            0.4,
+            label=mode,
+        )
+    ax.set_xticks(idx, lab, rotation=25, ha="right")
+    ax.set_ylabel("Success fraction")
+    ax.legend()
     save(fig, 18)
     fig, ax = plt.subplots(figsize=(12, 4))
     ax.axhline(0, color="gray")
     ax.scatter(idx, [100 * np.mean(d) if len(d) else np.nan for d in pairs])
     ax.set_xticks(idx, lab, rotation=90)
     ax.set_ylabel("Closed - kinematic (percentage points)")
-    if all(len(d) == 9 for d in pairs):
+    if len(complete) == len(manifest["cases"]):
         rng = np.random.default_rng(43)
-        boot = np.mean([rng.choice(d, (10000, len(d))).mean(axis=1) for d in pairs], axis=0) * 100
+        boot = (
+            sum(rng.choice(delta, (10000, len(delta))).sum(axis=1) for delta in pairs)
+            * 100
+            / len(complete)
+        )
         ax.set_title(
-            f"Equal-weight paired difference: {np.mean(pairs) * 100:.1f} pp; stratified 95% CI {np.quantile(boot, [0.025, 0.975]).round(1)}"
+            f"Per-scenario paired difference: {np.concatenate(pairs).mean() * 100:.1f} pp; stratified 95% CI {np.quantile(boot, [0.025, 0.975]).round(1)}"
         )
     else:
         ax.set_title("Incomplete pairs: no confirmatory overall estimate")
     save(fig, 19)
     fig, ax = plt.subplots()
-    selected = [
-        r
-        for r in terminations
-        if (r["area"], r["count"], r["speed"]) in [(1.0, 12, 16), (1.5, 16, 32)]
-    ]
+    selected = [r for r in terminations if r["curriculum_stage"] == "full_dynamic_weather"]
     bottom = np.zeros(len(selected))
     for key in OUTCOMES:
         height = [100 * r[key] / r["n"] if r["n"] else np.nan for r in selected]
         ax.bar(range(len(selected)), height, bottom=bottom, label=key)
         bottom += height
     ax.set_xticks(
-        range(len(selected)), [f"{r['mode']}\n{r['speed']} kn n={r['n']}" for r in selected]
+        range(len(selected)),
+        [f"{r['mode']}\nconflicts {r['minimum_route_conflicts']} n={r['n']}" for r in selected],
     )
     ax.legend(fontsize=7)
     ax.set_ylabel("% of valid flights")
@@ -369,7 +365,7 @@ def report(out):
     for pred in (
         lambda a, b: (
             a["outcome"] == b["outcome"] == "success"
-            and (a["area"], a["count"], a["speed"]) == (1.0, 12, 16)
+            and a["curriculum_stage"] == "full_dynamic_weather"
         ),
         lambda a, b: a["outcome"] == "success" and b["outcome"] != "success",
         lambda a, b: a["outcome"] != "success" and b["outcome"] == "success",
