@@ -15,7 +15,7 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 from closed_loop.bridge import matlab_worker
-from closed_loop.flight import flight, scenarios
+from closed_loop.flight import check_initial_feedback, flight, scenarios
 
 
 def save(path, value):
@@ -59,7 +59,7 @@ def exercise(folder, cfg):
             if previous is not None:
                 np.testing.assert_allclose(trace[0], previous, rtol=0, atol=1e-7)
             if index == 0:
-                np.testing.assert_allclose(trace[0,1:4], [cfg['trim_north_knots'],0,0],atol=.05)
+                check_initial_feedback(trace[0], cfg)
             pieces.append(trace if index == 0 else trace[1:])
             previous = trace[-1]
     trace = np.concatenate(pieces)

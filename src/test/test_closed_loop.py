@@ -2,12 +2,25 @@ import json
 from pathlib import Path
 
 import numpy as np
+import pytest
 
-from closed_loop.flight import correction, scenarios
+from closed_loop.flight import check_initial_feedback, correction, scenarios
 from closed_loop.report import report
 from env.returnEnv import ReturnEnv
 
 ROOT = Path(__file__).resolve().parents[2]
+
+
+def test_scaled_velocity_contract():
+    cfg = json.loads((ROOT / "config/closedLoopConfig.json").read_text())
+    row = np.zeros(10)
+    row[7] = 30.0
+    check_initial_feedback(row, cfg)
+    for component, channel in [(1, "planning"), (7, "physical")]:
+        invalid = row.copy()
+        invalid[component] += 1.0
+        with pytest.raises(ValueError, match=channel):
+            check_initial_feedback(invalid, cfg)
 
 
 def test_design_and_slew():

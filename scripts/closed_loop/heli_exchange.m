@@ -1,6 +1,6 @@
 function heli_exchange(block)
-block.NumInputPorts=2; block.NumOutputPorts=1;
-for port=1:2
+block.NumInputPorts=3; block.NumOutputPorts=1;
+for port=1:3
     block.InputPort(port).Dimensions=3;
     block.InputPort(port).DirectFeedthrough=false;
 end
@@ -17,7 +17,7 @@ end
 function sampleFeedback(block)
 global heliLink
 time=block.CurrentTime;
-row=[time,reshape(block.InputPort(1).Data,1,3),reshape(block.InputPort(2).Data,1,3)];
+row=[time,reshape(block.InputPort(1).Data,1,3),reshape(block.InputPort(2).Data,1,3),reshape(block.InputPort(3).Data,1,3)];
 heliLink.trace(end+1,:)=row;
 if time+1e-8 < heliLink.request.start+heliLink.request.duration, return; end
 heliLink.writer.println(jsonencode(heliLink.trace));

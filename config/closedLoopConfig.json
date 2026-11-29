@@ -3,6 +3,7 @@
   "sample_period_s": 0.2,
   "height_m": 100,
   "trim_north_knots": 30,
+  "planning_initial_north_knots": 0,
   "pretest_discretization_m": 1.0,
   "correction_limit_mps": [4, 4, 2],
   "correction_length_m": [40, 40, 20],

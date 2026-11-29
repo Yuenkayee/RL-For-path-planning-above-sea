@@ -16,7 +16,7 @@ from model.weatherSystem import SimulationParameters
 from training.checkpoint import load_checkpoint
 
 KNOT = 0.514444
-FIELDS = "time n e d vn ve vd phi theta psi raw_n raw_e raw_d cmd_n cmd_e cmd_d ref_n ref_e ref_d ship_n ship_e action course clearance edge frame".split()
+FIELDS = "time n e d vn ve vd phi theta psi raw_n raw_e raw_d cmd_n cmd_e cmd_d ref_n ref_e ref_d ship_n ship_e action course clearance physical_vn physical_ve physical_vd edge frame".split()
 
 
 def scenarios(seed):
@@ -27,6 +27,16 @@ def scenarios(seed):
         )
         for rep in range(9)
     ]
+
+
+def check_initial_feedback(row, cfg):
+    for name, measured, key in (
+        ("planning", row[1:4], "planning_initial_north_knots"),
+        ("physical", row[7:10], "trim_north_knots"),
+    ):
+        expected = np.array([cfg[key], 0, 0])
+        if not np.linalg.norm(measured - expected) <= 0.05:
+            raise ValueError(f"Initial {name} NED velocity {measured} kn; expected {expected} kn")
 
 
 def correction(reference, position, feed, previous, cfg, duration):
@@ -56,7 +66,7 @@ def flight(case, cfg, checkpoint, folder, mode, backend=None, limit=1200):
         )
     )
     obs, initial = env.reset(seed=case["seed"])
-    env.helicopter.speed_knots = cfg["trim_north_knots"]
+    env.helicopter.speed_knots = cfg["planning_initial_north_knots"]
     env.helicopter.heading_deg = 0.0
     obs = env._observation()
     policy = PPOAgent(
@@ -70,7 +80,8 @@ def flight(case, cfg, checkpoint, folder, mode, backend=None, limit=1200):
         [env.helicopter.y_nm * 1852, env.helicopter.x_nm * 1852, -float(cfg["height_m"])]
     )
     altitude = position[2]
-    previous = np.array([cfg["trim_north_knots"] * KNOT, 0.0, 0.0])
+    initial_velocity = np.array([cfg["planning_initial_north_knots"] * KNOT, 0.0, 0.0])
+    previous = initial_velocity.copy()
     hold = None
     elapsed = 0.0
     steps = []
@@ -137,18 +148,15 @@ def flight(case, cfg, checkpoint, folder, mode, backend=None, limit=1200):
                     times = np.linspace(elapsed, elapsed + period, 1 + round(period / sample))
                     vel = np.tile(feed, (len(times), 1))
                     att = np.full_like(vel, np.nan)
+                    physical = np.full_like(vel, np.nan)
                 else:
                     trace = backend(elapsed, period, cmd / KNOT)
                     times = trace[:, 0]
                     vel = trace[:, 1:4] * KNOT
                     att = trace[:, 4:7]
-                    if (
-                        not samples
-                        and np.linalg.norm(trace[0, 1:4] - [cfg["trim_north_knots"], 0, 0]) > 0.05
-                    ):
-                        raise ValueError(
-                            "SLX initial ground velocity does not match paired initialization"
-                        )
+                    physical = trace[:, 7:10] * KNOT
+                    if not samples:
+                        check_initial_feedback(trace[0], cfg)
                 origin = position.copy()
                 displacements = np.cumsum(
                     (vel[1:] + vel[:-1]) * np.diff(times)[:, None] / 2, axis=0
@@ -158,7 +166,7 @@ def flight(case, cfg, checkpoint, folder, mode, backend=None, limit=1200):
                         [
                             elapsed,
                             *position,
-                            *vel[0],
+                            *(initial_velocity if mode == "kinematic" else vel[0]),
                             *att[0],
                             *raw,
                             *cmd,
@@ -168,6 +176,7 @@ def flight(case, cfg, checkpoint, folder, mode, backend=None, limit=1200):
                             action,
                             course,
                             np.nan,
+                            *physical[0],
                             0,
                             len(frames) - 1,
                         ]
@@ -212,6 +221,7 @@ def flight(case, cfg, checkpoint, folder, mode, backend=None, limit=1200):
                                 action,
                                 course,
                                 clearance,
+                                *physical[offset],
                                 0,
                                 len(frames) - 1,
                             ]

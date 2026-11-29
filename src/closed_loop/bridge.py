@@ -70,7 +70,7 @@ def matlab_worker(log):
                 trace = np.asarray(receive(), dtype=float)
                 if (
                     trace.ndim != 2
-                    or trace.shape[1] != 7
+                    or trace.shape[1] != 10
                     or len(trace) < 2
                     or not np.isfinite(trace).all()
                     or not np.all(np.diff(trace[:, 0]) > 0)

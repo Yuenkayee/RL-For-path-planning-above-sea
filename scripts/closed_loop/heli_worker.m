@@ -18,9 +18,12 @@ try
     sub = [model '/HELI_CONT'];
     add_block('simulink/Sinks/Out1',[sub '/attitude']);
     add_line(sub,'From1/1','attitude/1','autorouting','on');
+    add_block('simulink/Sinks/Out1',[sub '/physicalVelocity']);
+    add_line(sub,'UWV_CONT/1','physicalVelocity/1','autorouting','on');
     delete_line(model,'In1/1','HELI_CONT/1');delete_block([model '/In1']);
     add_block('simulink/User-Defined Functions/Level-2 MATLAB S-Function',[model '/bridge'],'FunctionName','heli_exchange');
     add_line(model,'bridge/1','HELI_CONT/1');add_line(model,'HELI_CONT/1','bridge/1');add_line(model,'HELI_CONT/2','bridge/2');
+    add_line(model,'HELI_CONT/3','bridge/3');
     set_param(model,'SignalLogging','off','SaveOutput','off','SaveTime','off','SaveState','off','SaveFinalState','off','LoadExternalInput','off');
     global heliLink
     heliLink=struct('reader',reader,'writer',writer,'request',[]);
