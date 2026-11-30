@@ -9,9 +9,20 @@ import numpy as np
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+from matplotlib.lines import Line2D
+from matplotlib.collections import LineCollection
 
 MODES = ("kinematic", "closed")
+MPS_TO_KNOTS = 3600 / 1852
 OUTCOMES = ("success", "storm_collision", "out_of_bounds", "timeout", "ship_exit")
+MODE_LABEL = {"kinematic": "运动学组", "closed": "闭环组"}
+OUTCOME_LABEL = dict(zip(OUTCOMES, ("进场成功", "侵入雷暴区", "直升机越界", "仿真超时", "舰船驶出区域"), strict=True))
+METRIC_LABEL = {
+    "length_nm": "航程（海里）", "duration_min": "飞行时间（分钟）",
+    "cross_m": "横向偏差绝对值的95%分位数（米）", "along_m": "沿航迹偏差绝对值的95%分位数（米）",
+    "drift_m": "等待期间最大水平漂移（米）", "clip_fraction": "指令受限时间占比",
+    **{f"rmse_{key}": f"{direction}速度均方根误差（米/秒）" for key, direction in zip("ned", ("北向", "东向", "地向"), strict=True)},
+}
 
 
 def quantile(values, level=0.5):
@@ -121,6 +132,7 @@ def metrics(data, cfg):
     return result, events
 
 
+@matplotlib.rc_context({"font.family": ["sans-serif"], "font.sans-serif": ["PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", "WenQuanYi Zen Hei", "Heiti SC", "DejaVu Sans"]})
 def report(out):
     manifest = json.loads((out / "manifest.json").read_text())
     cfg = manifest["config"]
@@ -269,7 +281,7 @@ def report(out):
     table(folder, "flight_metrics", metrics_rows)
     names = list(groups)
     idx = np.arange(len(names))
-    lab = [f"{stage}/{required}" for stage, required in names]
+    lab = [f"完整动态雷暴\n最少航路冲突数：{required}" for stage, required in names]
     fig, ax = plt.subplots(figsize=(12, 4))
     for offset, mode in enumerate(MODES):
         rows = [row for row in terminations if row["mode"] == mode]
@@ -277,17 +289,17 @@ def report(out):
             idx + (offset - 0.5) * 0.4,
             [row["success"] / row["n"] if row["n"] else np.nan for row in rows],
             0.4,
-            label=mode,
+            label=MODE_LABEL[mode],
         )
-    ax.set_xticks(idx, lab, rotation=25, ha="right")
-    ax.set_ylabel("Success fraction")
+    ax.set_xticks(idx, lab)
+    ax.set_ylabel("进场成功率")
     ax.legend()
     save(fig, 18)
     fig, ax = plt.subplots(figsize=(12, 4))
     ax.axhline(0, color="gray")
     ax.scatter(idx, [100 * np.mean(d) if len(d) else np.nan for d in pairs])
-    ax.set_xticks(idx, lab, rotation=90)
-    ax.set_ylabel("Closed - kinematic (percentage points)")
+    ax.set_xticks(idx, lab)
+    ax.set_ylabel("成功率差：闭环组减运动学组（百分点）")
     if len(complete) == len(manifest["cases"]):
         rng = np.random.default_rng(43)
         boot = (
@@ -295,38 +307,43 @@ def report(out):
             * 100
             / len(complete)
         )
-        ax.set_title(
-            f"Per-scenario paired difference: {np.concatenate(pairs).mean() * 100:.1f} pp; stratified 95% CI {np.quantile(boot, [0.025, 0.975]).round(1)}"
-        )
+        lower, upper = np.quantile(boot, [0.025, 0.975])
+        ax.set_title(f"总体配对成功率差：{np.concatenate(pairs).mean() * 100:.1f} 个百分点（分层自助法 95% 置信区间：{lower:.1f} 至 {upper:.1f} 个百分点）")
     else:
-        ax.set_title("Incomplete pairs: no confirmatory overall estimate")
+        ax.set_title("场景配对不完整，未估计总体成功率差")
     save(fig, 19)
     fig, ax = plt.subplots()
-    selected = [r for r in terminations if r["curriculum_stage"] == "full_dynamic_weather"]
+    selected = sorted(
+        (r for r in terminations if r["curriculum_stage"] == "full_dynamic_weather"),
+        key=lambda row: (row["minimum_route_conflicts"], MODES.index(row["mode"])),
+    )
     bottom = np.zeros(len(selected))
     for key in OUTCOMES:
         height = [100 * r[key] / r["n"] if r["n"] else np.nan for r in selected]
-        ax.bar(range(len(selected)), height, bottom=bottom, label=key)
+        ax.bar(range(len(selected)), height, bottom=bottom, label=OUTCOME_LABEL[key])
         bottom += height
-    ax.set_xticks(
-        range(len(selected)),
-        [f"{r['mode']}\nconflicts {r['minimum_route_conflicts']} n={r['n']}" for r in selected],
-    )
+    labels = []
+    for row in selected:
+        minimum = row["minimum_route_conflicts"]
+        constraint = "不强制冲突" if minimum == 0 else f"要求至少 {minimum} 处"
+        labels.append(f"{MODE_LABEL[row['mode']]}\n{constraint}")
+    ax.set_xticks(range(len(selected)), labels, fontsize=8)
+    ax.set_xlabel("场景生成时的名义航路冲突约束")
     ax.legend(fontsize=7)
-    ax.set_ylabel("% of valid flights")
+    ax.set_ylabel("各终止结果占比（%）")
     save(fig, 20)
     fig, axes = plt.subplots(1, 2)
     both = [(a, b) for a, b in complete if a["outcome"] == b["outcome"] == "success"]
     for ax, key in zip(axes, ("length_nm", "duration_min"), strict=True):
         ax.scatter(range(len(both)), [b[key] - a[key] for a, b in both], s=7)
         ax.axhline(0, color="gray")
-        ax.set(title=f"{key}: closed - ideal", xlabel=f"Paired success (n={len(both)})")
+        ax.set(title="闭环组减运动学组", ylabel=METRIC_LABEL[key].replace("（", "差（"), xlabel=f"两组均成功的场景序号（共 {len(both)} 对）")
     save(fig, 21)
     fig, ax = plt.subplots()
     for mode in MODES:
         rr = [r for r in metrics_rows if r["mode"] == mode]
-        ax.scatter([r["edge_nm"] for r in rr], [r["clear_nm"] for r in rr], s=10, label=mode)
-    ax.set(xlabel="Decision-end clearance (nm)", ylabel="Sampled path clearance (nm)")
+        ax.scatter([r["edge_nm"] for r in rr], [r["clear_nm"] for r in rr], s=10, label=MODE_LABEL[mode])
+    ax.set(xlabel="决策步末最小雷暴净距（海里）", ylabel="沿航迹采样的最小雷暴净距（海里）")
     ax.legend()
     save(fig, 22)
     for number, keys in [
@@ -338,16 +355,18 @@ def report(out):
         for ax, key in zip(axes, keys, strict=True):
             values = [r[key] for r in rr if np.isfinite(r[key])]
             ax.hist(values)
-            ax.set(title=key, ylabel="Flights")
+            ax.set(xlabel=METRIC_LABEL[key], ylabel="架次数")
+            ax.xaxis.label.set_fontsize(9)
         save(fig, number)
     fig, axes = plt.subplots(2, 3, figsize=(12, 6))
     for col, kind in enumerate(("turn", "wait", "resume")):
-        for channel, label in enumerate(("raw", "command", "actual", "height error")):
+        for channel, label in enumerate(("原始速度指令", "受限后速度指令", "实际水平速度", "地向位置误差")):
             ax = axes[int(channel == 3), col]
             events = responses[kind]
-            ax.set_title(f"{kind}, n={len(events)}")
-            ax.set_xlabel("s from change")
-            ax.set_ylabel("m" if channel == 3 else "m/s")
+            kind_label = {"turn": "转向", "wait": "进入等待", "resume": "恢复飞行"}[kind]
+            ax.set_title(f"{kind_label}（{len(events)} 次）")
+            ax.set_xlabel("动作切换后的时间（秒）")
+            ax.set_ylabel("地向位置误差（米）" if channel == 3 else "水平速度（米/秒）")
             if events:
                 values = np.array([e[channel] for e in events])
                 q = np.array(
@@ -361,28 +380,34 @@ def report(out):
                 ax.fill_between(t, q[0], q[2], alpha=0.15)
                 ax.legend(fontsize=7)
     save(fig, 25)
-    cases = []
-    for pred in (
-        lambda a, b: (
-            a["outcome"] == b["outcome"] == "success"
-            and a["curriculum_stage"] == "full_dynamic_weather"
-        ),
-        lambda a, b: a["outcome"] == "success" and b["outcome"] != "success",
-        lambda a, b: a["outcome"] != "success" and b["outcome"] == "success",
-    ):
-        candidates = [p for p in complete if pred(*p)]
-        if candidates:
-            cases.append(min(candidates, key=lambda p: p[0]["seed"]))
+    candidates = sorted(
+        (pair for pair in complete if all(
+            row["outcome"] == "success" and row["initial"]["route_conflict_regions"] == 2
+            for row in pair
+        )), key=lambda pair: pair[0]["seed"],
+    )
+    selected_cases = []
+    headings, starts = set(), set()
+    for pair in candidates:
+        initial = pair[0]["initial"]
+        heading = initial["frigate_heading_deg"] % 360
+        start = tuple(initial["frigate_initial_nm"])
+        if heading not in headings and start not in starts:
+            selected_cases.append(pair)
+            headings.add(heading)
+            starts.add(start)
+            if len(selected_cases) == 3:
+                break
     for number in (26, 27):
         fig, axes = plt.subplots(
             1 if number == 26 else 4,
-            max(1, len(cases)),
+            max(1, len(selected_cases)),
             squeeze=False,
-            figsize=(max(5, len(cases) * 5), 4 if number == 26 else 10),
+            figsize=(max(5, len(selected_cases) * 5), 7 if number == 26 else 10),
         )
-        if not cases:
-            axes[0, 0].text(0.1, 0.5, "No qualifying paired case")
-        for col, pair in enumerate(cases):
+        if not selected_cases:
+            axes[0, 0].text(0.1, 0.5, "无符合条件的配对场景")
+        for col, pair in enumerate(selected_cases):
             seed = pair[0]["seed"]
             with (
                 np.load(source / f"{seed}-kinematic.npz") as ideal,
@@ -399,21 +424,25 @@ def report(out):
             for r in pair:
                 with np.load(source / f"{r['seed']}-{r['mode']}.npz") as data:
                     ax = axes[0, col]
-                    label = r["mode"]
+                    label = MODE_LABEL[r["mode"]]
                     t = data["time"]
-                    ax.set_title(f"seed {r['seed']}")
+                    ax.set_title(f"场景种子：{r['seed']}")
                     if number == 26:
-                        if label == "closed":
-                            marked = [("end", len(t) - 1, "black")]
-                            if first_split is not None:
-                                marked.append(
-                                    ("split", int(np.searchsorted(t, first_split)), "tab:orange")
-                                )
+                        if r["mode"] == "closed":
+                            width, height = data["map_size_nm"]
+                            grid_spacing_nm = 10.0
+                            mesh = [((east, 0), (east, height)) for east in np.r_[np.arange(0, width, grid_spacing_nm), width]]
+                            mesh += [((0, north), (width, north)) for north in np.r_[np.arange(0, height, grid_spacing_nm), height]]
+                            ax.add_collection(LineCollection(mesh, colors="#cecece", linewidths=0.32, zorder=0))
+                            ax.set(xlim=(0, width), ylim=(0, height))
+                            marked = [("共同起点", 0, "#00745d", "^", "-")]
                             if np.isfinite(data["clearance"]).any():
                                 marked.append(
-                                    ("closest", int(np.nanargmin(data["clearance"])), "tab:purple")
+                                    ("闭环组距雷暴最近点", int(np.nanargmin(data["clearance"])), "#b74d00", "o", "--")
                                 )
-                            for tag, index, color in marked:
+                            marked.append(("闭环组终点", len(t) - 1, "#862880", "s", ":"))
+                            weather_handles = []
+                            for tag, index, color, marker, style in marked:
                                 frame = int(data["frame"][index])
                                 grid = np.unpackbits(
                                     data["weather"][frame], count=int(np.prod(data["shape"]))
@@ -422,33 +451,37 @@ def report(out):
                                     ax.contour(
                                         grid,
                                         levels=[0.5],
-                                        extent=(0, 80, 0, 80),
+                                        extent=(0, width, 0, height),
                                         colors=[color],
-                                        linewidths=0.5,
+                                        linewidths=1.2, linestyles=style,
                                         origin="lower",
                                     )
+                                    first = int(np.searchsorted(data["frame"], frame))
+                                    minute = t[max(0, first - 1)] / 60
+                                    weather_handles.append(Line2D([], [], color=color, linestyle=style,
+                                                                 label=f"{minute:g} 分钟"))
                                 ax.scatter(
                                     data["e"][index] / 1852,
                                     data["n"][index] / 1852,
                                     color=color,
-                                    s=12,
-                                    label=f"{tag} {t[index]:.1f}s; weather {60 * frame}s",
+                                    marker=marker, s=44, zorder=5, label=tag,
                                 )
+                            ax.legend(handles=weather_handles, title="雷暴区域边界（仿真时刻）", loc="upper center",
+                                      bbox_to_anchor=(0.5, -0.17), ncol=3, fontsize=8, title_fontsize=9, frameon=False)
+                            ax.scatter(data['ship_e'][0]/1852, data['ship_n'][0]/1852, marker='D',
+                                       color='#202020', s=40, zorder=5, label='舰船起点')
                             ax.plot(
-                                data["ref_e"] / 1852,
-                                data["ref_n"] / 1852,
-                                ":",
-                                label="active reference",
+                                data["ship_e"] / 1852, data["ship_n"] / 1852, "--", color='#202020', label="舰船航迹"
                             )
-                            ax.plot(
-                                data["ship_e"] / 1852, data["ship_n"] / 1852, "--", label="ship"
-                            )
-                            ax.set_title(
-                                f"seed {r['seed']}, weather frame {int(data['frame'][-1])}"
-                            )
-                        ax.plot(data["e"] / 1852, data["n"] / 1852, label=label)
-                        ax.set(xlabel="East (nm)", ylabel="North (nm)")
-                        ax.legend()
+                            ax.set_title(f"场景种子：{seed}　舰船航向：{r['initial']['frigate_heading_deg']:g}°")
+                        else:
+                            ax.scatter(data['e'][-1]/1852, data['n'][-1]/1852, marker='o', facecolors='none',
+                                       edgecolors='#005ca9', linewidths=1.6, s=100, zorder=6, label='运动学组终点')
+                        ax.plot(data["e"] / 1852, data["n"] / 1852, label=label,
+                                color='#005ca9' if r['mode']=='kinematic' else '#c22f24',
+                                linestyle="-" if r["mode"] == "kinematic" else "-.")
+                        ax.set(xlabel="东向位置（海里）", ylabel="北向位置（海里）")
+                        ax.set_aspect("equal", adjustable="box")
                     else:
                         for axis, values, unit in zip(
                             axes[:, col],
@@ -456,22 +489,30 @@ def report(out):
                                 np.hypot(data["e"] - data["ship_e"], data["n"] - data["ship_n"])
                                 / 1852,
                                 data["clearance"],
-                                np.hypot(data["vn"], data["ve"]),
+                                np.hypot(data["vn"], data["ve"]) * MPS_TO_KNOTS,
                                 data["action"],
                             ],
-                            ["range (nm)", "clearance (nm)", "speed (m/s)", "action"],
+                            ["机舰水平距离（海里）", "雷暴净距（海里）", "规划层等效水平地速（节）", "动作编号"],
                             strict=True,
                         ):
                             axis.plot(t, values, label=label)
-                            axis.set(xlabel="t (s)", ylabel=unit)
+                            axis.set(xlabel="仿真时间（秒）", ylabel=unit)
                             axis.legend()
                         axes[2, col].plot(
-                            t, np.hypot(data["cmd_n"], data["cmd_e"]), ":", label=f"{label} cmd"
+                            t, np.hypot(data["cmd_n"], data["cmd_e"]) * MPS_TO_KNOTS, ":", label=f"{label}速度指令"
                         )
                         axes[2, col].legend(fontsize=7)
                         for axis in axes[:, col]:
                             axis.axvline(t[-1], alpha=0.3, linestyle=":")
                             if first_split is not None:
                                 axis.axvline(first_split, alpha=0.3, color="orange")
-        save(fig, number)
+        if number == 26 and selected_cases:
+            handles, labels = axes[0, 0].get_legend_handles_labels()
+            fig.legend(handles, labels, loc="lower center", bbox_to_anchor=(0.5, 0.02), ncol=4, frameon=False)
+            fig.suptitle("名义直飞航路存在两处雷暴冲突时，两组均成功进场的轨迹对比")
+            fig.subplots_adjust(left=0.05, right=0.985, bottom=0.29, top=0.89, wspace=0.23)
+            fig.savefig(folder / "fig4-26.png", dpi=140)
+            plt.close(fig)
+        else:
+            save(fig, number)
     print(f"Report: {folder}; {len(complete)}/{len(manifest['cases'])} complete pairs", flush=True)
