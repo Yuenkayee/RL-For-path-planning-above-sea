@@ -18,6 +18,33 @@ from algorithm.common.replayBuffer import ReplayBuffer, Transition
 from .sacNetwork import SACNetwork
 
 
+def _masked_terms(logits, mask):
+    log_probs = F.log_softmax(logits, dim=1)
+    return log_probs.exp().masked_fill(~mask, 0), log_probs.masked_fill(~mask, 0)
+
+
+def _step(loss, optimizer, name):
+    if not torch.isfinite(loss).item():
+        raise FloatingPointError(f"Non-finite SAC {name} loss before optimizer step")
+    optimizer.zero_grad()
+    loss.backward()
+    params = [param for group in optimizer.param_groups for param in group["params"]]
+    torch.nn.utils.clip_grad_norm_(params, float("inf"), error_if_nonfinite=True)
+    optimizer.step()
+
+
+def _check_state(value, path):
+    if isinstance(value, torch.Tensor) and value.is_floating_point():
+        if not torch.isfinite(value).all().item():
+            raise ValueError(f"Non-finite SAC checkpoint tensor: {path}")
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            _check_state(item, f"{path}.{key}")
+    elif isinstance(value, (tuple, list)):
+        for index, item in enumerate(value):
+            _check_state(item, f"{path}.{index}")
+
+
 class SACAgent:
     def __init__(
         self,
@@ -120,45 +147,41 @@ class SACAgent:
         self.network.train()
         with torch.no_grad():
             next_logits = self.network.actor_logits(next_observations)
-            next_log_probabilities = torch.log_softmax(next_logits, dim=1)
-            next_probabilities = torch.softmax(next_logits, dim=1)
+            next_probabilities, next_log_probabilities = _masked_terms(
+                next_logits, next_observations["action_mask"]
+            )
             target_q1, target_q2 = self.target.critics(next_observations)
             target_minimum = torch.minimum(target_q1, target_q2)
             soft_value = (
                 next_probabilities
                 * (target_minimum - self.log_alpha.exp() * next_log_probabilities)
             ).sum(dim=1)
-            targets = rewards + (1.0 - dones) * self.discount_factor * soft_value
+            bootstrap = ~dones.bool() & next_observations["action_mask"].any(dim=1)
+            targets = rewards + self.discount_factor * soft_value.masked_fill(~bootstrap, 0)
 
         q1, q2 = self.network.critics(observations)
         q1_selected = q1.gather(1, actions.unsqueeze(1)).squeeze(1)
         q2_selected = q2.gather(1, actions.unsqueeze(1)).squeeze(1)
         critic_loss = F.mse_loss(q1_selected, targets) + F.mse_loss(q2_selected, targets)
-        self.critic_optimizer.zero_grad()
-        critic_loss.backward()
-        self.critic_optimizer.step()
+        _step(critic_loss, self.critic_optimizer, "critic")
 
         logits = self.network.actor_logits(observations)
-        log_probabilities = torch.log_softmax(logits, dim=1)
-        probabilities = torch.softmax(logits, dim=1)
+        mask = observations["action_mask"]
+        probabilities, log_probabilities = _masked_terms(logits, mask)
         with torch.no_grad():
             q1_policy, q2_policy = self.network.critics(observations)
             minimum_q = torch.minimum(q1_policy, q2_policy)
         actor_loss = (
-            (probabilities * (self.log_alpha.exp().detach() * log_probabilities - minimum_q))
-            .sum(dim=1)
-            .mean()
-        )
-        self.actor_optimizer.zero_grad()
-        actor_loss.backward()
-        self.actor_optimizer.step()
-
-        entropy = -(probabilities * log_probabilities).sum(dim=1).mean()
-        if self.alpha_optimizer is not None:
-            alpha_loss = self.log_alpha * (entropy.detach() - self.target_entropy)
-            self.alpha_optimizer.zero_grad()
-            alpha_loss.backward()
-            self.alpha_optimizer.step()
+            probabilities * (self.log_alpha.exp().detach() * log_probabilities - minimum_q)
+        ).sum(dim=1).sum() / mask.any(dim=1).sum().clamp_min(1)
+        valid_rows = mask.any(dim=1)
+        row_entropy = -(probabilities * log_probabilities).sum(dim=1)
+        entropy = row_entropy.sum() / valid_rows.sum().clamp_min(1)
+        if valid_rows.any():
+            _step(actor_loss, self.actor_optimizer, "actor")
+            if self.alpha_optimizer is not None:
+                alpha_loss = self.log_alpha * (entropy.detach() - self.target_entropy)
+                _step(alpha_loss, self.alpha_optimizer, "temperature")
 
         tau = self.soft_update_factor
         with torch.no_grad():
@@ -186,6 +209,9 @@ class SACAgent:
         }
 
     def load_state_dict(self, state: dict) -> None:
+        _check_state(state, "agent")
+        if "log_alpha" in state and not torch.isfinite(state["log_alpha"].exp()).all().item():
+            raise ValueError("Non-finite SAC checkpoint temperature")
         if self.alpha_optimizer and state.get("alpha_optimizer"):
             self.alpha_optimizer.load_state_dict(state["alpha_optimizer"])
         self.network.load_state_dict(state["network"])

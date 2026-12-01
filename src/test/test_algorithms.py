@@ -130,7 +130,9 @@ class AlgorithmTests(unittest.TestCase):
                 load_checkpoint(incompatible, path)
 
     def test_dqn_empty_mask(self) -> None:
-        agent = DQNAgent(self.env.action_count, self.observation, epsilon=1.0, batch_size=1, n_step=1)
+        agent = DQNAgent(
+            self.env.action_count, self.observation, epsilon=1.0, batch_size=1, n_step=1
+        )
         blocked = dict(self.observation, action_mask=self.observation["action_mask"] * 0)
         for deterministic in (False, True):
             self.assertEqual(agent.predict(blocked, deterministic=deterministic)[0], 0)
@@ -241,9 +243,7 @@ class AlgorithmTests(unittest.TestCase):
         self.assertTrue(all(seed in {1, 4, 6} for seed, _ in first))
 
     def test_dynamic_scenario_quota_guarantees_conflict_coverage(self) -> None:
-        requirements = [
-            _route_conflict_requirement(index, 0.6, 0.2) for index in range(3_250)
-        ]
+        requirements = [_route_conflict_requirement(index, 0.6, 0.2) for index in range(3_250)]
         self.assertGreaterEqual(sum(value >= 1 for value in requirements) / 3_250, 0.6)
         self.assertGreaterEqual(sum(value >= 2 for value in requirements) / 3_250, 0.2)
 
@@ -311,6 +311,32 @@ class AlgorithmTests(unittest.TestCase):
         metrics = agent.update()
         self.assertEqual(metrics["samples"], 1.0)
         self.assertGreater(metrics["alpha"], 0.0)
+
+    def test_sac_masked_updates_above_unit_temperature(self) -> None:
+        agent = SACAgent(
+            self.env.action_count, self.observation, batch_size=3, entropy_temperature=1.5, seed=1
+        )
+        partial = dict(
+            self.observation, action_mask=[True, True] + [False] * (self.env.action_count - 2)
+        )
+        empty = dict(partial, action_mask=[False] * self.env.action_count)
+        self.assertEqual(agent.predict(empty)[0], 0)
+        self.assertEqual(agent.predict_batch([empty]), [0])
+        for current, following, done in [
+            (partial, partial, False),
+            (partial, empty, False),
+            (empty, empty, True),
+        ]:
+            agent.observe(Transition(current, 0, 1.0, following, done))
+        for _ in range(3):
+            metrics = agent.update()
+            self.assertTrue(torch.isfinite(torch.tensor(list(metrics.values()))).all())
+            self.assertGreater(metrics["alpha"], 1.0)
+        agent.load_state_dict(agent.state_dict())
+        state = agent.state_dict()
+        state["log_alpha"] = torch.tensor(float("nan"))
+        with self.assertRaisesRegex(ValueError, "log_alpha"):
+            agent.load_state_dict(state)
 
 
 if __name__ == "__main__":

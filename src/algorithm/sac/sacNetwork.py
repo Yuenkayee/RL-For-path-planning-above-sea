@@ -33,7 +33,9 @@ class SACNetwork(nn.Module):
 
     def actor_logits(self, observation: dict[str, Tensor]) -> Tensor:
         logits = self.actor_head(self.actor_extractor(observation))
-        return logits.masked_fill(~observation["action_mask"], torch.finfo(logits.dtype).min)
+        mask = observation["action_mask"].clone()
+        mask[:, 0] |= ~mask.any(dim=1)
+        return logits.masked_fill(~mask, torch.finfo(logits.dtype).min)
 
     def critics(self, observation: dict[str, Tensor]) -> tuple[Tensor, Tensor]:
         features = self.critic_extractor(observation)

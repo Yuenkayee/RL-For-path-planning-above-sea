@@ -130,7 +130,6 @@ def train(method, phase, folder, device, num_envs=1, warm_start_best=None):
         first = 0 if phase == "pretrain" else PRETRAIN
         if warm is not None:
             first, total, best = slot, meta["steps"], tuple(meta["score"])
-            atomic_save(warm, folder / f"{method}.best.pt")
             log(
                 "warm_start",
                 source=str(warm_start_best),
@@ -164,6 +163,7 @@ def train(method, phase, folder, device, num_envs=1, warm_start_best=None):
                 agent = cls(env.action_count, observations[0], device=device, seed=0, **options)
                 if warm is not None:
                     agent.load_state_dict(warm["agent"])
+                    atomic_save(warm, folder / f"{method}.best.pt")
                     warm = None
                 elif first:
                     state = torch.load(handoff, map_location="cpu", weights_only=False)
