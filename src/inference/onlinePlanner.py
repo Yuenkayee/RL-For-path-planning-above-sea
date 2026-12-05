@@ -69,10 +69,15 @@ class ClassicalPlannerController:
             (self.env.frigate.x_nm, self.env.frigate.y_nm),
             velocity,
         )
+        return self.action_for_plan(observation, result)
+
+    def action_for_plan(self, observation: dict, result) -> tuple[int, dict]:
         if len(result.waypoints) < 2:
             return 0, {"plan": result}
         first = result.waypoints[0]
         target = result.waypoints[1]
+        if (target.x_nm, target.y_nm) == (first.x_nm, first.y_nm):
+            return 0, {"plan": result}
         dx = target.x_nm - self.env.helicopter.x_nm
         dy = target.y_nm - self.env.helicopter.y_nm
         planner_step_seconds = float(getattr(self.planner, "step_seconds", 60.0))
